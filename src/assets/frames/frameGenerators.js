@@ -297,6 +297,48 @@ export function generateFrame11(width, height) {
   return canvas;
 }
 
+// 12. Light Leak (Warm)
+export function generateLightLeak1(width, height) {
+  const { canvas, ctx } = createFrameCanvas(width, height);
+  const grad1 = ctx.createRadialGradient(width * 0.9, height * 0.1, 0, width * 0.9, height * 0.1, Math.max(width, height) * 0.7);
+  grad1.addColorStop(0, 'rgba(255, 120, 50, 0.6)');
+  grad1.addColorStop(0.5, 'rgba(255, 40, 100, 0.2)');
+  grad1.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = grad1;
+  ctx.fillRect(0, 0, width, height);
+
+  const grad2 = ctx.createRadialGradient(width * 0.1, height * 0.9, 0, width * 0.1, height * 0.9, Math.max(width, height) * 0.5);
+  grad2.addColorStop(0, 'rgba(100, 50, 255, 0.4)');
+  grad2.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = grad2;
+  ctx.fillRect(0, 0, width, height);
+  return canvas;
+}
+
+// 13. Film Dust & Scratches
+export function generateDust(width, height) {
+  const { canvas, ctx } = createFrameCanvas(width, height);
+  ctx.fillStyle = 'rgba(255,255,255,0.7)';
+  for (let i = 0; i < 300; i++) {
+    const x = Math.random() * width;
+    const y = Math.random() * height;
+    ctx.beginPath();
+    ctx.arc(x, y, Math.random() * 1.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.strokeStyle = 'rgba(255,255,255,0.3)';
+  for (let i = 0; i < 20; i++) {
+    const x = Math.random() * width;
+    const y = Math.random() * height;
+    ctx.lineWidth = Math.random() * 1.5;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + (Math.random() - 0.5) * 30, y + (Math.random() * 150 + 50));
+    ctx.stroke();
+  }
+  return canvas;
+}
+
 export const FRAMES = [
   { id: 'none', name: 'None', generate: null, color: 'transparent' },
   { id: 'classic', name: 'Classic', generate: generateFrame1, color: '#ff6b6b' },
@@ -310,4 +352,6 @@ export const FRAMES = [
   { id: 'starry', name: 'Starry', generate: generateFrame9, color: '#fcd34d' },
   { id: 'scalloped', name: 'Scallop', generate: generateFrame10, color: '#fb923c' },
   { id: 'taped', name: 'Taped', generate: generateFrame11, color: '#fb923c' },
+  { id: 'lightleak', name: 'Light Leak', generate: generateLightLeak1, color: '#ff7832', blendMode: 'screen' },
+  { id: 'dust', name: 'Film Dust', generate: generateDust, color: '#ffffff', blendMode: 'screen' },
 ];

@@ -1,4 +1,5 @@
 import { useState, useCallback } from 'react';
+import { playShutter } from '../utils/audio';
 
 export function usePhotoCapture() {
   const [photos, setPhotos] = useState([]);
@@ -71,7 +72,15 @@ export function usePhotoCapture() {
     }
   }, []);
 
-  const compositeStrip = useCallback((photoDataUrls, pattern, shape, filterValue, layout, stickers = [], frame = null) => {
+  const compositeStrip = useCallback((photoDataUrls, pattern, shape, filterValue, layout, stickers = [], frame = null, options = {}) => {
+    const {
+      hdScale = 1,
+      borderThickness = 0,
+      footerText = '',
+      showDate = false,
+      mirrorOutput = false,
+      imageFrame = null,
+    } = options;
     return new Promise((resolve) => {
       const imgPromises = photoDataUrls.map(
         (url) =>
@@ -111,180 +120,169 @@ export function usePhotoCapture() {
           }));
         }
 
+        // Apply HD scale
+        const scale = hdScale || 1;
+        const scaledW = Math.round(totalWidth * scale);
+
+        // Footer height for date/text stamp
+        const hasFooter = footerText || showDate;
+        const footerH = hasFooter ? Math.round(72 * scale) : 0;
+        const scaledH = Math.round(totalHeight * scale) + footerH;
+
         const canvas = document.createElement('canvas');
-        canvas.width = totalWidth;
-        canvas.height = totalHeight;
+        canvas.width = scaledW;
+        canvas.height = scaledH;
         const ctx = canvas.getContext('2d');
+        ctx.scale(scale, scale);
 
-        // Background (or preloaded frame) — for image frames we detect alpha and
-        // draw them as background if opaque, or reserve them for overlay if they
-        // contain transparency.
-        let frameImg = null;
-        let frameHasAlpha = false;
+        // Load and process image frame if selected
         let processedFrameCanvas = null;
+        if (imageFrame && imageFrame.value) {
+          await new Promise((res) => {
+            const img = new Image();
+            img.crossOrigin = 'anonymous';
+            img.onload = () => {
+              try {
+                const tcanvas = document.createElement('canvas');
+                tcanvas.width = totalWidth;
+                tcanvas.height = totalHeight;
+                const tctx = tcanvas.getContext('2d');
+                tctx.drawImage(img, 0, 0, totalWidth, totalHeight);
 
+                const imgData = tctx.getImageData(0, 0, totalWidth, totalHeight);
+                const data = imgData.data;
+                let alphaFound = false;
+
+                for (let i = 0; i < data.length; i += 4) {
+                  if (data[i + 3] < 255) {
+                    alphaFound = true;
+                    break;
+                  }
+                }
+
+                if (!alphaFound && positions && positions.length > 0) {
+                  const firstPos = positions[0];
+                  const cx = Math.floor(firstPos.x + firstPos.w / 2);
+                  const cy = Math.floor(firstPos.y + firstPos.h / 2);
+
+                  if (cx >= 0 && cx < totalWidth && cy >= 0 && cy < totalHeight) {
+                    const targetIdx = (cy * totalWidth + cx) * 4;
+                    const tr = data[targetIdx];
+                    const tg = data[targetIdx + 1];
+                    const tb = data[targetIdx + 2];
+
+                    for (let i = 0; i < data.length; i += 4) {
+                      const dist = Math.abs(data[i] - tr) + Math.abs(data[i + 1] - tg) + Math.abs(data[i + 2] - tb);
+                      if (dist < 30) {
+                        data[i + 3] = 0; // Punch hole
+                      }
+                    }
+                  }
+                }
+                tctx.putImageData(imgData, 0, 0);
+                processedFrameCanvas = tcanvas;
+              } catch (e) {
+                console.warn('Failed to process frame image:', e);
+              }
+              res();
+            };
+            img.onerror = () => res();
+            img.src = imageFrame.value;
+          });
+        }
+
+        // 1. Draw Background Pattern
         if (pattern) {
           if (pattern.type === 'color') {
             ctx.fillStyle = pattern.value;
-            ctx.fillRect(0, 0, totalWidth, totalHeight);
+            ctx.fillRect(0, 0, totalWidth, totalHeight + footerH / scale);
           } else if (pattern.type === 'gradient') {
             const grad = ctx.createLinearGradient(0, 0, totalWidth, totalHeight);
             grad.addColorStop(0, pattern.value[0]);
             grad.addColorStop(1, pattern.value[1]);
             ctx.fillStyle = grad;
-            ctx.fillRect(0, 0, totalWidth, totalHeight);
+            ctx.fillRect(0, 0, totalWidth, totalHeight + footerH / scale);
           } else if (pattern.type === 'pattern' && pattern.generate) {
             pattern.generate(ctx, totalWidth, totalHeight);
-          } else if (pattern.type === 'image' && pattern.value) {
-            await new Promise((res) => {
-              const img = new Image();
-              img.crossOrigin = 'anonymous';
-              img.onload = () => {
-                try {
-                  const tcanvas = document.createElement('canvas');
-                  tcanvas.width = totalWidth;
-                  tcanvas.height = totalHeight;
-                  const tctx = tcanvas.getContext('2d');
-                  tctx.drawImage(img, 0, 0, totalWidth, totalHeight);
-
-                  const imgData = tctx.getImageData(0, 0, totalWidth, totalHeight);
-                  const data = imgData.data;
-                  let alphaFound = false;
-
-                  // 1. Check if the image already has native transparency
-                  for (let i = 0; i < data.length; i += 4) {
-                    if (data[i + 3] < 255) {
-                      alphaFound = true;
-                      break;
-                    }
-                  }
-
-                  // 2. If it's a completely flat image, sample the center of the first photo slot
-                  // to find the placeholder color (chromakey), and convert it to transparency.
-                  if (!alphaFound && positions && positions.length > 0) {
-                    const firstPos = positions[0];
-                    const cx = Math.floor(firstPos.x + firstPos.w / 2);
-                    const cy = Math.floor(firstPos.y + firstPos.h / 2);
-
-                    if (cx >= 0 && cx < totalWidth && cy >= 0 && cy < totalHeight) {
-                      const targetIdx = (cy * totalWidth + cx) * 4;
-                      const tr = data[targetIdx];
-                      const tg = data[targetIdx + 1];
-                      const tb = data[targetIdx + 2];
-
-                      for (let i = 0; i < data.length; i += 4) {
-                        const dist = Math.abs(data[i] - tr) + Math.abs(data[i + 1] - tg) + Math.abs(data[i + 2] - tb);
-                        // 30 tolerance handles JPG compression artifacts safely
-                        if (dist < 30) {
-                          data[i + 3] = 0; // Punch hole
-                          alphaFound = true;
-                        }
-                      }
-                    }
-                  }
-
-                  tctx.putImageData(imgData, 0, 0);
-                  processedFrameCanvas = tcanvas;
-                  frameHasAlpha = alphaFound;
-                } catch (e) {
-                  console.warn('Failed to process frame image:', e);
-                  frameHasAlpha = false;
-                }
-                res();
-              };
-              img.onerror = () => res();
-              img.src = pattern.value;
-            });
-
-            if (!frameHasAlpha && processedFrameCanvas) {
-              // draw opaque frame as background
-              ctx.drawImage(processedFrameCanvas, 0, 0, totalWidth, totalHeight);
-            } else if (!frameHasAlpha) {
-              ctx.fillStyle = '#ffffff';
-              ctx.fillRect(0, 0, totalWidth, totalHeight);
-            }
           }
         } else {
           ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, totalWidth, totalHeight);
+          ctx.fillRect(0, 0, totalWidth, totalHeight + footerH / scale);
         }
 
-        // --- Draw photos (filter scoped ONLY to photo layer) ---
-        if (frameHasAlpha && processedFrameCanvas) {
-          // Draw photos onto offscreen canvas, then mask by frame transparency
-          const photosC = document.createElement('canvas');
-          photosC.width = totalWidth;
-          photosC.height = totalHeight;
-          const pctx = photosC.getContext('2d');
+        // 2. Draw Photos
+        if (filterValue && filterValue !== 'none') {
+          ctx.filter = filterValue;
+        }
+        images.forEach((img, i) => {
+          if (positions[i]) {
+            const pos = positions[i];
+            ctx.save();
 
-          // Apply filter only inside the offscreen photo canvas
-          if (filterValue && filterValue !== 'none') {
-            pctx.filter = filterValue;
-          }
-          images.forEach((img, i) => {
-            if (positions[i]) {
-              const pos = positions[i];
-              pctx.save();
-              if (shape && shape.clip) {
-                shape.clip(pctx, pos.x, pos.y, pos.w, pos.h);
-                pctx.clip();
-              }
-              pctx.drawImage(img, pos.x, pos.y, pos.w, pos.h);
-              pctx.restore();
+            if (pos.rotation) {
+              const cx = pos.x + pos.w / 2;
+              const cy = pos.y + pos.h / 2;
+              ctx.translate(cx, cy);
+              ctx.rotate((pos.rotation * Math.PI) / 180);
+              ctx.translate(-cx, -cy);
             }
-          });
-          pctx.filter = 'none';
 
-          // Create mask from frame alpha (transparent areas → opaque in mask)
-          const maskC = document.createElement('canvas');
-          maskC.width = totalWidth;
-          maskC.height = totalHeight;
-          const mctx = maskC.getContext('2d');
-          mctx.drawImage(processedFrameCanvas, 0, 0, totalWidth, totalHeight);
-
-          try {
-            const id = mctx.getImageData(0, 0, totalWidth, totalHeight);
-            const data = id.data;
-            for (let i = 0; i < data.length; i += 4) {
-              const a = data[i + 3];
-              data[i] = 255;
-              data[i + 1] = 255;
-              data[i + 2] = 255;
-              data[i + 3] = a === 0 ? 255 : 0;
+            if (mirrorOutput) {
+              const cx = pos.x + pos.w / 2;
+              ctx.translate(cx, 0);
+              ctx.scale(-1, 1);
+              ctx.translate(-cx, 0);
             }
-            id.data.set(data);
-            mctx.putImageData(id, 0, 0);
-          } catch (e) {
-            console.warn('Failed to extract mask data:', e);
-            mctx.clearRect(0, 0, totalWidth, totalHeight);
-            mctx.fillStyle = '#fff';
-            const cx = Math.floor(totalWidth * 0.1);
-            const cy = Math.floor(totalHeight * 0.1);
-            mctx.fillRect(cx, cy, totalWidth - cx * 2, totalHeight - cy * 2);
-          }
 
-          ctx.drawImage(photosC, 0, 0);
-          ctx.globalCompositeOperation = 'destination-in';
-          ctx.drawImage(maskC, 0, 0);
-          ctx.globalCompositeOperation = 'source-over';
-        } else {
-          // Scope filter only to photo draws
-          if (filterValue && filterValue !== 'none') {
-            ctx.filter = filterValue;
+            if (pos.polaroid) {
+                ctx.shadowColor = 'rgba(0,0,0,0.4)';
+                ctx.shadowBlur = 25;
+                ctx.shadowOffsetY = 15;
+                ctx.fillStyle = '#ffffff';
+                const pS = pos.w * 0.05;
+                const pT = pos.w * 0.05;
+                const pB = pos.w * 0.22;
+                ctx.fillRect(pos.x - pS, pos.y - pT, pos.w + pS * 2, pos.h + pT + pB);
+                ctx.shadowColor = 'transparent';
+            }
+
+            if (shape && shape.clip) {
+              shape.clip(ctx, pos.x, pos.y, pos.w, pos.h);
+              ctx.clip();
+            }
+            ctx.drawImage(img, pos.x, pos.y, pos.w, pos.h);
+            ctx.restore();
           }
-          images.forEach((img, i) => {
-            if (positions[i]) {
-              const pos = positions[i];
+        });
+        ctx.filter = 'none';
+
+        // Draw border around each photo slot
+        if (borderThickness > 0) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+          ctx.lineWidth = borderThickness;
+          positions.forEach((pos) => {
+            if (pos.polaroid) return; // Don't draw border on polaroids
+            if (shape && shape.clip) {
               ctx.save();
-              if (shape && shape.clip) {
-                shape.clip(ctx, pos.x, pos.y, pos.w, pos.h);
-                ctx.clip();
-              }
-              ctx.drawImage(img, pos.x, pos.y, pos.w, pos.h);
+              shape.clip(ctx, pos.x, pos.y, pos.w, pos.h);
+              ctx.stroke();
               ctx.restore();
+            } else {
+              ctx.strokeRect(
+                pos.x + borderThickness / 2,
+                pos.y + borderThickness / 2,
+                pos.w - borderThickness,
+                pos.h - borderThickness
+              );
             }
           });
-          ctx.filter = 'none'; // reset after photos, BEFORE stickers & frame
+          ctx.restore();
+        }
+
+        // Draw Image Frame Overlay (from PatternSelector) BEFORE stickers
+        if (processedFrameCanvas) {
+          ctx.drawImage(processedFrameCanvas, 0, 0, totalWidth, totalHeight);
         }
 
         // Load SVG stickers if needed
@@ -327,26 +325,44 @@ export function usePhotoCapture() {
 
           ctx.restore();
         });
-        // If the selected pattern is an image frame and we detected alpha, draw
-        // it on top. If it was opaque we already drew it as the background.
-        if (pattern && pattern.type === 'image' && pattern.value && frameHasAlpha) {
-          if (processedFrameCanvas) {
-            try {
-              ctx.drawImage(processedFrameCanvas, 0, 0, totalWidth, totalHeight);
-            } catch (e) {
-              console.warn('Error drawing processed frame canvas:', e);
-            }
-          }
-        }
 
         // Draw the selected frame overlay (from frameGenerators) if available
         if (frame && frame.generate) {
           try {
             const frameCanvas = frame.generate(totalWidth, totalHeight);
+            if (frame.blendMode) ctx.globalCompositeOperation = frame.blendMode;
             ctx.drawImage(frameCanvas, 0, 0, totalWidth, totalHeight);
+            ctx.globalCompositeOperation = 'source-over';
           } catch (e) {
             console.warn('Error generating frame overlay:', e);
           }
+        }
+
+        // Footer: date stamp + custom text
+        if (hasFooter) {
+          const footerY = totalHeight;
+          const footerAreaH = footerH / scale;
+          // Footer background — slightly darker than background
+          ctx.save();
+          ctx.fillStyle = 'rgba(0,0,0,0.18)';
+          ctx.fillRect(0, footerY, totalWidth, footerAreaH);
+
+          const parts = [];
+          if (showDate) {
+            parts.push(new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }));
+          }
+          if (footerText) parts.push(footerText);
+          const label = parts.join('  ·  ');
+
+          const fontSize = Math.round(footerAreaH * 0.38);
+          ctx.font = `600 ${fontSize}px 'Inter', 'Segoe UI', sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          // Detect if background is dark or light by checking pattern
+          const isDarkBg = !pattern || pattern.type === 'color' && pattern.value && /^#[0-3]/.test(pattern.value);
+          ctx.fillStyle = isDarkBg ? 'rgba(255,255,255,0.75)' : 'rgba(30,30,40,0.72)';
+          ctx.fillText(label, totalWidth / 2, footerY + footerAreaH / 2);
+          ctx.restore();
         }
 
         resolve(canvas.toDataURL('image/png'));
@@ -380,6 +396,7 @@ export function usePhotoCapture() {
       }
 
       const photo = captureFrame(videoElement, isMirrored);
+      playShutter();
 
       if (torchTrack) {
         // disable shortly after capture
@@ -416,6 +433,7 @@ export function usePhotoCapture() {
     }
 
     const photo = captureFrame(videoElement, isMirrored);
+    playShutter();
 
     if (torchTrack) {
       setTimeout(() => {
@@ -433,9 +451,9 @@ export function usePhotoCapture() {
     return photo;
   }, [captureFrame, enableTorch, disableTorch]);
 
-  const generateComposite = useCallback(async (filterValue, pattern, shape, layout, stickers = [], frame = null) => {
+  const generateComposite = useCallback(async (filterValue, pattern, shape, layout, stickers = [], frame = null, options = {}) => {
     if (photos.length === 0) return null;
-    const url = await compositeStrip(photos, pattern, shape, filterValue, layout, stickers, frame);
+    const url = await compositeStrip(photos, pattern, shape, filterValue, layout, stickers, frame, options);
     setCompositeUrl(url);
     return url;
   }, [photos, compositeStrip]);

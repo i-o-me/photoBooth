@@ -138,4 +138,38 @@ export const LAYOUTS = [
       return { width: w, height: h, positions };
     },
   },
+  {
+    id: 'scrapbook',
+    name: 'Scrapbook',
+    description: 'Scattered freeform polaroids',
+    icon: 'feature', // Reuse feature icon for now
+    supportedShots: [3, 4, 6],
+    getLayout: (photoWidth, photoHeight, count) => {
+      const padding = 160;
+      const w = photoWidth * 2;
+      const h = photoHeight * Math.ceil(count / 2) + padding * 2;
+      
+      const rotations = [-6, 4, 8, -5, 7, -9];
+      const positions = Array.from({ length: count }, (_, i) => {
+        const row = Math.floor(i / 2);
+        const col = i % 2;
+        // Stagger X and Y slightly
+        const staggerX = (i % 3 === 0) ? -40 : 20;
+        const staggerY = (i % 2 === 0) ? 0 : 80;
+        
+        const xOffset = (col === 0 ? padding : padding + photoWidth - 80) + staggerX;
+        const yOffset = padding + row * (photoHeight - 60) + staggerY;
+        
+        return {
+          x: xOffset,
+          y: yOffset,
+          w: Math.round(photoWidth * 0.75),
+          h: Math.round(photoHeight * 0.75),
+          rotation: rotations[i % rotations.length],
+          polaroid: true
+        };
+      });
+      return { width: w, height: h, positions };
+    },
+  },
 ];

@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
+import { playBeep } from '../utils/audio';
 
 export function useCountdown(duration = 3, flashEnabled = true) {
   const [count, setCount] = useState(null);
@@ -20,6 +21,7 @@ export function useCountdown(duration = 3, flashEnabled = true) {
       setIsActive(true);
       setShowFlash(false);
       setCount(duration);
+      playBeep();
 
       let current = duration;
 
@@ -28,6 +30,7 @@ export function useCountdown(duration = 3, flashEnabled = true) {
 
         if (current > 0) {
           setCount(current);
+          playBeep();
         } else {
           cleanup();
           setCount(null);
